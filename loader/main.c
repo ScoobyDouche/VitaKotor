@@ -126,6 +126,39 @@ int check_kubridge(void) {
   return _vshKernelSearchModuleByName("kubridge", search_unk);
 }
 
+// An outdated kubridge loads fine but lacks newer exports. The system leaves
+// those import stubs unresolved, and the first call jumps to address 0 before
+// the log has reached the card (issue #17: C2-12828-1, empty log.txt). A
+// resolved stub has the same shape as any other resolved stub from kubridge,
+// so compare each newer export's stub with kuKernelAllocMemBlock's, which
+// every kubridge release has. Only the immediate (the syscall number) differs.
+static int kubridge_stub_matches(const void *fn, const void *ref_fn, const char *name) {
+  const uint32_t *s = (const uint32_t *)((uintptr_t)fn & ~(uintptr_t)1);
+  const uint32_t *r = (const uint32_t *)((uintptr_t)ref_fn & ~(uintptr_t)1);
+  int ok = (s[0] & 0xFFF0F000) == (r[0] & 0xFFF0F000) &&
+           s[1] == r[1] && s[2] == r[2];
+  log_printf("[kubridge] %-34s %08x %08x %08x %s", name,
+             (unsigned)s[0], (unsigned)s[1], (unsigned)s[2], ok ? "ok" : "MISSING");
+  return ok;
+}
+
+static void check_kubridge_version(void) {
+  const void *ref = (const void *)kuKernelAllocMemBlock;
+  const uint32_t *r = (const uint32_t *)((uintptr_t)ref & ~(uintptr_t)1);
+  log_printf("[kubridge] %-34s %08x %08x %08x (reference)", "kuKernelAllocMemBlock",
+             (unsigned)r[0], (unsigned)r[1], (unsigned)r[2]);
+  int ok = kubridge_stub_matches((const void *)kuKernelCpuUnrestrictedMemcpy, ref,
+                                 "kuKernelCpuUnrestrictedMemcpy");
+  ok &= kubridge_stub_matches((const void *)kuKernelRegisterExceptionHandler, ref,
+                              "kuKernelRegisterExceptionHandler");
+  if (!ok)
+    fatal_error("kubridge.skprx is outdated.\n\n"
+                "Install the latest release from github.com/bythos14/kubridge "
+                "into ur0:tai/, list it once under *KERNEL in ur0:tai/config.txt, "
+                "and reboot.\n\nIf ux0:tai/config.txt exists, taiHEN reads that "
+                "file instead: fix it there or delete it.");
+}
+
 int file_exists(const char *path) {
   SceIoStat stat;
   return sceIoGetstat(path, &stat) >= 0;
@@ -1872,6 +1905,7 @@ int main(int argc, char *argv[]) {
 
   if (check_kubridge() < 0)
     fatal_error("kubridge.skprx is not installed.\n\nAdd it to the *KERNEL section of ur0:tai/config.txt and reboot.");
+  check_kubridge_version();
 
   // vitaGL compiles the game's GLSL at runtime via SceShaccCg (libshacccg.suprx),
   // which is NOT present on retail Vitas. Without it the first shader op hangs

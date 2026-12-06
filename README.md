@@ -55,7 +55,9 @@ below says which fixes have not been released yet.
 **On the Vita**
 
 - A Vita or PS TV on firmware that can run [HENkaku](https://henkaku.xyz/) / taiHEN
-- [`kubridge.skprx`](https://github.com/bythos14/kubridge/releases) installed as a taiHEN plugin
+- [`kubridge.skprx`](https://github.com/bythos14/kubridge/releases) installed as a taiHEN plugin.
+  Use the latest release: older copies, often bundled with guides and other
+  ports, lack functions this port calls.
 - `libshacccg.suprx` in `ur0:data/` — the runtime shader compiler. Use
   [this installer](https://github.com/Rinnegatamante/vita-shacccg-installer) if
   you don't have it. Without it the game stops at launch with a message
@@ -432,8 +434,8 @@ a bug report.
 
 | Symptom | Likely cause |
 |---|---|
-| A message box at launch | It names the missing file and where it goes: `kubridge.skprx`, `libshacccg.suprx`, one of the four `.so` files, or an `.obb` |
-| Closes or crashes at launch, no message | `kubridge.skprx` not loaded: check `ur0:tai/config.txt` and reboot |
+| A message box at launch | It names the missing or outdated file and where it goes: `kubridge.skprx`, `libshacccg.suprx`, one of the four `.so` files, or an `.obb` |
+| Crashes at launch with C2-12828-1 and an empty `log.txt` | An outdated `kubridge.skprx` (v0.5.2 and earlier crash instead of showing a message). Install the [latest kubridge](https://github.com/bythos14/kubridge/releases), check that only one copy is listed under `*KERNEL`, and reboot. If `ux0:tai/config.txt` exists, taiHEN reads it instead of `ur0:tai/config.txt` |
 | Hangs at the loading spinner | An `.obb` is incomplete or still copying |
 | Textures look wrong | Set `GL_FILTER_REDUNDANT_BINDS 0` in `loader/config.h` and rebuild |
 
