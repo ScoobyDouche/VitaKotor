@@ -54,8 +54,15 @@ typedef struct {
   uint32_t waits;        /* times it parked the worker mid-render (this window) */
   uint32_t waits_total;
   uint8_t flush;         /* lifecycle point: run an owed tick first */
-  uint8_t defer;         /* calls from a g_defer_site are queued, not parked */
+  uint8_t defer;         /* DEFER_*: queue the call instead of parking */
 } stub_t;
+
+enum {
+  DEFER_NONE,
+  DEFER_ANIM,            /* Gob::PlayAnimation, from a g_defer_site only */
+  DEFER_POS,             /* Gob::SetPosition */
+  DEFER_ROT,             /* Gob::SetOrientation */
+};
 
 static stub_t *g_stub;
 static unsigned g_nstub;
@@ -133,14 +140,14 @@ static int is_upper_or_digit(char ch) {
 /* Render-family functions the worker may run during the render pass anyway.
  * log-2026-10-31-overlap: these parked the AI in 94% of ticks (SetPosition
  * 5481, GetResObject 2900 of ~10k), costing most of the overlap.
- *   Gob::SetPosition / SetOrientation store 3 / 4 floats and return
- *     (0x44a020); a render that reads one mid-store draws that object a few
- *     cm off for one frame.
+ * Gob::SetPosition / SetOrientation were here too until 2026-12-16. They must
+ * not be: a head or a held weapon is its own Gob, and CAurBehaviorAttach
+ * copies the parent's world position into it when it animates, while the body
+ * reads its own position again when it is drawn. A move between the two drew
+ * the head a step behind the body. They are queued instead (DEFER_POS/ROT).
  *   CExoResMan lookups walk the key tables, which only change at module load
  *     (no indirect calls); the script VM looks up its .ncs this way. */
 static const char *const g_allow[] = {
-  "_ZN3Gob11SetPositionE6Vector",
-  "_ZN3Gob14SetOrientationE10Quaternion",
   "_ZN10CExoResMan12GetResObjectERK7CResReft",
   "_ZN10CExoResMan11GetKeyEntryERK7CResReftPP12CExoKeyTablePP14CKeyTableEntry",
   "_ZN10CExoResMan6ExistsERK7CResReftm",
@@ -221,18 +228,27 @@ static struct {
   unsigned kicks, sync_runs, nested_skips;
   uint64_t ai_us, wait_us, render_us, join_us;
   unsigned gated_ticks, gl_waits;
-  unsigned deferred, defer_full, lock_calls, lock_waits, lock_escapes;
+  unsigned deferred, moves, defer_full, lock_calls, lock_waits, lock_escapes;
 } g_st;
 static unsigned g_logged_first;
 
 /* ---- the overlap --------------------------------------------------------- */
 
 /* Calls the worker queued instead of parking for (Gob::PlayAnimation from
- * CSWCAnimBase::SetAnimationInternal). Replayed in order by whichever thread
+ * CSWCAnimBase::SetAnimationInternal, and every Gob::SetPosition /
+ * SetOrientation). Replayed in order by whichever thread
  * owns the engine once the render is done: the worker when it next parks, or
  * the game thread at the join. Only one of them ever runs at a time. */
 #define DEFER_N 256
-typedef struct { uintptr_t fn; uint32_t r0, r2, r3, s0; int null_name; char name[64]; } defer_t;
+typedef struct {
+  uintptr_t fn;
+  int kind;                                    /* DEFER_* */
+  uint32_t self;
+  union {
+    struct { uint32_t r2, r3, s0; int null_name; char name[64]; } anim;
+    uint32_t pose[4];                          /* x y z, or the quaternion */
+  };
+} defer_t;
 static defer_t g_defer[DEFER_N];
 static unsigned g_ndefer;
 static volatile int g_worker_parked;
@@ -275,12 +291,21 @@ static int is_defer_site(uintptr_t lr) {
 }
 
 typedef uint32_t (*fn5_t)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+typedef void (*pose_fn_t)(uint32_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 static void ov_replay(void) {
-  for (unsigned i = 0; i < g_ndefer; i++) {
-    defer_t *d = &g_defer[i];
-    ((fn5_t)d->fn)(d->r0, d->null_name ? 0u : (uint32_t)(uintptr_t)d->name, d->r2, d->r3, d->s0);
-  }
+  /* emptied first: a replayed call can come back through gate_check */
+  unsigned n = g_ndefer;
   g_ndefer = 0;
+  for (unsigned i = 0; i < n; i++) {
+    defer_t *d = &g_defer[i];
+    if (d->kind == DEFER_ANIM) {
+      ((fn5_t)d->fn)(d->self, d->anim.null_name ? 0u : (uint32_t)(uintptr_t)d->anim.name,
+                     d->anim.r2, d->anim.r3, d->anim.s0);
+    } else {
+      uint32_t out[4];                         /* the returned copy, unused */
+      ((pose_fn_t)d->fn)(out, d->self, d->pose[0], d->pose[1], d->pose[2], d->pose[3]);
+    }
+  }
 }
 
 static void park_until_render_done(void) {
@@ -307,15 +332,36 @@ static int gate_check(unsigned idx, uintptr_t lr, uint32_t *regs) {
     if (!g_ov_active && sceKernelGetThreadId() != g_worker_thid) run_owed_sync();
     return 0;
   }
-  if (!g_ov_active || g_render_done || sceKernelGetThreadId() != g_worker_thid) return 0;
-  if (s->defer && is_defer_site(lr)) {
+  if (!g_ov_active || sceKernelGetThreadId() != g_worker_thid) return 0;
+  if (g_render_done) {
+    /* The game thread is in the join, so the engine is ours -- but calls
+     * queued before the render ended must still land ahead of this one. */
+    if (g_ndefer) ov_replay();
+    return 0;
+  }
+  if (s->defer == DEFER_POS || s->defer == DEFER_ROT) {
+    /* Both return their argument by value: r0 = result, r1 = this, then the
+     * floats in r2, r3 and on the stack. */
+    if (g_ndefer < DEFER_N) {
+      unsigned words = s->defer == DEFER_POS ? 3 : 4;
+      defer_t *d = &g_defer[g_ndefer++];
+      d->fn = s->orig; d->kind = s->defer; d->self = regs[1];
+      d->pose[0] = regs[2]; d->pose[1] = regs[3]; d->pose[2] = regs[6];
+      d->pose[3] = words == 4 ? regs[7] : 0;
+      memcpy((void *)(uintptr_t)regs[0], d->pose, words * 4);
+      g_st.moves++;
+      return 1;
+    }
+    g_st.defer_full++;
+  } else if (s->defer == DEFER_ANIM && is_defer_site(lr)) {
     const char *nm = (const char *)(uintptr_t)regs[1];
     size_t n = nm ? strnlen(nm, 64) : 0;
     if (g_ndefer < DEFER_N && n < 64) {
       defer_t *d = &g_defer[g_ndefer++];
-      d->fn = s->orig; d->r0 = regs[0]; d->r2 = regs[2]; d->r3 = regs[3]; d->s0 = regs[6];
-      d->null_name = !nm;
-      if (nm) memcpy(d->name, nm, n + 1); else d->name[0] = 0;
+      d->fn = s->orig; d->kind = DEFER_ANIM; d->self = regs[0];
+      d->anim.r2 = regs[2]; d->anim.r3 = regs[3]; d->anim.s0 = regs[6];
+      d->anim.null_name = !nm;
+      if (nm) memcpy(d->anim.name, nm, n + 1); else d->anim.name[0] = 0;
       g_st.deferred++;
       return 1;
     }
@@ -632,6 +678,7 @@ void srv_overlap_install(void) {
     g_srv_overlap_enabled = 0;
     return;
   }
+  unsigned n_move = 0;
   for (unsigned i = 0; i < nu; i++) {
     g_stub[i].name = keys[i].name;
     g_stub[i].orig = keys[i].key;
@@ -639,7 +686,12 @@ void srv_overlap_install(void) {
     /* overlap2: 2888 parks, from the SetAnimationInternal family, which drops
      * the result at the sites in g_defer_site_def. Queue those. */
     if (keys[i].name && !strcmp(keys[i].name, "_ZN3Gob13PlayAnimationEPcfif"))
-      g_stub[i].defer = 1;
+      g_stub[i].defer = DEFER_ANIM;
+    else if (keys[i].name && !strcmp(keys[i].name, "_ZN3Gob11SetPositionE6Vector"))
+      g_stub[i].defer = DEFER_POS;
+    else if (keys[i].name && !strcmp(keys[i].name, "_ZN3Gob14SetOrientationE10Quaternion"))
+      g_stub[i].defer = DEFER_ROT;
+    if (g_stub[i].defer >= DEFER_POS) n_move++;
     keys[i].stub = i;
     uintptr_t lo = keys[i].flush ? 0 : g_worker_lo;
     uintptr_t hi = keys[i].flush ? ~(uintptr_t)0 : g_worker_hi;
@@ -672,8 +724,9 @@ void srv_overlap_install(void) {
   free(keys);
   free(defs);
   free(flush_addr);
-  log_printf("[ov] resource lock on %u functions (%u slots); PlayAnimation queued from %u call sites",
-             n_lock_fn, n_lock, g_n_defer_site);
+  log_printf("[ov] resource lock on %u functions (%u slots); PlayAnimation queued from %u call sites; "
+             "%u of 2 move functions queued",
+             n_lock_fn, n_lock, g_n_defer_site, n_move);
   log_printf("[ov] armed: AI tick slots=%u, render slots=%u, server-loop slots=%u; "
              "%u stubs over %u slots (%u lifecycle); worker stack %p-%p",
              n_ai, n_rs, n_sl, nu, n_slots, n_flush, (void *)g_worker_lo, (void *)g_worker_hi);
@@ -692,9 +745,9 @@ void srv_overlap_window_report(void) {
                k ? g_st.render_us / 1000.0 / k : 0.0, k ? g_st.ai_us / 1000.0 / k : 0.0,
                k ? g_st.wait_us / 1000.0 / k : 0.0, k ? g_st.join_us / 1000.0 / k : 0.0,
                g_st.gated_ticks, g_st.gl_waits, g_st.nested_skips);
-    log_printf("[ov]   queued %u PlayAnimation (%u parked: queue full or long name); "
+    log_printf("[ov]   queued %u PlayAnimation, %u moves (%u parked: queue full or long name); "
                "resource lock %u calls, %u waited, %u went ahead past a parked AI",
-               g_st.deferred, g_st.defer_full, g_st.lock_calls, g_st.lock_waits, g_st.lock_escapes);
+               g_st.deferred, g_st.moves, g_st.defer_full, g_st.lock_calls, g_st.lock_waits, g_st.lock_escapes);
     /* the gates that parked the AI most this window */
     char b[480];
     int o = snprintf(b, sizeof b, "[ov]   gates:");
