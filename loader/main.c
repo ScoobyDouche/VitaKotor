@@ -1352,7 +1352,30 @@ static void resolve_translation(const char *ini) {
              "with that folder's text", name);
 }
 
+// ini_replace_file removes the old ini before renaming the new one over it. If
+// the console lost power in between, the settings are still in the .new file:
+// put it back. Beside a live ini a .new is an unfinished write; drop it.
+static void ini_recover(void) {
+  char tmp[256];
+  snprintf(tmp, sizeof(tmp), "%s.new", kIniPaths[0]);
+  if (!file_exists(tmp)) return;
+  if (file_exists(kIniPaths[0])) { sceIoRemove(tmp); return; }
+  int r = sceIoRename(tmp, kIniPaths[0]);
+  log_printf("[ini] swkotor.ini was missing, restored it from %s (0x%08x)", tmp, (unsigned)r);
+}
+
+// A NULL from read_whole_ini means "no file yet" only if there is none. An ini
+// that exists but could not be read must not be replaced by a one-key file.
+static int ini_unreadable(const char *path, const char *text) {
+  SceIoStat st;
+  memset(&st, 0, sizeof(st));
+  if (text || sceIoGetstat(path, &st) < 0 || st.st_size <= 0) return 0;
+  log_printf("!!! [ini] %s exists but could not be read -- setting not saved", path);
+  return 1;
+}
+
 static void resolve_language(void) {
+  ini_recover();
   char buf[4097];
   translation_scan();
   for (int i = 0; i < INI_PATH_COUNT; i++) {
@@ -1577,6 +1600,7 @@ static void write_language(int id, const char *translation) {
   const char *path = g_ini_path ? g_ini_path : kIniPaths[0];
 
   char *text = read_whole_ini(path);
+  if (ini_unreadable(path, text)) return;
   const char *base = text ? text : "";
 
   size_t need = 0;
@@ -1636,6 +1660,7 @@ static void offer_language_picker(void) {
 static void write_vita_option(const char *key, const char *value) {
   const char *path = g_ini_path ? g_ini_path : kIniPaths[0];
   char *text = read_whole_ini(path);
+  if (ini_unreadable(path, text)) return;
   const char *base = text ? text : "";
   size_t need = ini_set(base, "Vita Options", key, value, NULL, 0);
   char *out = malloc(need + 1);

@@ -99,6 +99,8 @@ need. The `.obb` files are the same as every other version's.
 ## Installation
 
 1. **Install `KOTOR.vpk`** — from [Releases](../../releases) — with VitaShell.
+   `KOTOR-nolog.vpk` is the same build without the log file; install one or the
+   other.
 
 2. **Create `ux0:data/kotor/`** on your Vita.
 
@@ -327,8 +329,9 @@ tested was patched against the Android game's own files instead.
 - **Replacement movies (`.bik`)** haven't been tested.
 - **Mods built for the PC talk table may show keyboard prompts** where the
   controller version would name a button.
-- **Combining several installer mods** hasn't been tried. Install them in the
-  order each mod asks for, on the PC side, before copying anything across.
+- **Combining installer mods**: KOTOR 1 Restoration plus six smaller mods has
+  been played together; other combinations haven't been tried. Install them in
+  the order each mod asks for, on the PC side, before copying anything across.
 
 If a mod misbehaves, attach `ux0:data/kotor/log.txt` to the report and name
 the mod and its version.
@@ -337,8 +340,8 @@ the mod and its version.
 
 ### Intermittent
 
-It can't be reproduced on demand and doesn't cost you a save. It is listed
-because you may hit it. Save regularly.
+These can't be reproduced on demand, and neither has cost a save. They are
+listed because you may hit them. Save regularly.
 
 - **Rare crash right after an area-change auto-save.** Once, leaving the
   Leviathan, the game crashed while unloading the old area. The auto-save had
@@ -369,9 +372,7 @@ because you may hit it. Save regularly.
   while the Upper City and the Undercity sit near 20 with a crowd on screen. Most
   of that frame time is the game's own rendering code on one CPU core,
   preparing several hundred objects a frame; the graphics chip is not the
-  limit. The GL calls run on a second core and the AI on a third, which took
-  about a tenth plus 3.5 ms off each busy frame; what is left is the game's own
-  code. Video memory is also full for most of a session, so textures loaded
+  limit. Video memory is also full for most of a session, so textures loaded
   after the first minute are served from ordinary RAM.
 - **The loading screen runs twice when you load a save.** It fills once without
   a tip, then again, quickly, with one. Nothing is lost and the save loads
@@ -380,6 +381,17 @@ because you may hit it. Save regularly.
 
 ### Recently fixed
 
+- **A character's head could come away from the body** *(v0.5.3)* for a moment
+  while running, most visibly when you order an attack and your character runs
+  over to the enemy. The AI, on its own core since v0.5.2, could move the body
+  after the head had already been placed. Its moves now wait until the scene is
+  drawn.
+- **An outdated `kubridge` crashed the game at launch** *(v0.5.3)* with
+  C2-12828-1 and an empty log (issue #17). A message box now says to update it.
+- **A sound could stay silent** *(v0.5.3)* for a while if it could not be
+  decoded the first time it was needed. The next play now tries again.
+- **Picking a language or texture quality could reset the other settings**
+  *(v0.5.3)* if `swkotor.ini` could not be read at that moment.
 - **A d-pad tap could move a menu selection twice** *(v0.5.2)*. In menus the
   game also reads the left stick as a d-pad, and stick updates landing between
   a press and its release made the release count as a second tap.
@@ -402,35 +414,14 @@ because you may hit it. Save regularly.
 - **Textures could be corrupted with 16-bit textures on** *(v0.5.2)*,
   when the game re-uploaded a texture or updated one on a texture unit it had
   not just bound.
-- **The 1.0.7 / 1.0.71 APK would not run** *(v0.4.3)*. It is an older build
-  than 1.0.10 and needed five more functions and a movie hook that does not
-  rely on a fixed address.
-- **Griff never appeared in the Sand People Enclave** *(v0.4.2)*. Opening
-  one of their chests before asking Czerka about him used the same switch
-  the game uses to remember spawning him. A bug in the original game.
-- **A line of dialogue could repeat over and over** *(v0.4.2)* in crowded
-  fights, once every sound channel was in use.
-- **Uneven motion** *(v0.4.1)*. Frames are locked to 30 fps, so each one is
-  shown for the same time.
-- **The equipment screen froze for a second** *(v0.4.1)*. Opening it rewrote
-  `swkotor.ini` 54 times with the same values.
-- **The character walked off alone after closing a menu** *(v0.4.1)*.
-- **Sound could die after leaving an area** *(v0.4.0)*. A sound still loading
-  in the background could be freed underneath its loader, which crashed the
-  sound thread and left the game silent.
-- **Leaving an area could freeze for several seconds** *(v0.4.0)*, most of
-  all with large mods. Saves are now written in large blocks, and those frames
-  are about half as long.
-- **Sticks went dead after typing a name** *(v0.4.0)*.
-- **Sticks could flicker back to centre with reVita** *(v0.4.0)*.
 
 Older fixes are listed in the notes for each [release](../../releases).
 
 ## Troubleshooting
 
 Everything is logged to **`ux0:data/kotor/log.txt`**, including full CPU fault
-reports. That file is the first thing to check and the first thing to attach to
-a bug report.
+reports (`KOTOR-nolog.vpk` writes only the crash report). That file is the first
+thing to check and the first thing to attach to a bug report.
 
 | Symptom | Likely cause |
 |---|---|
@@ -453,8 +444,8 @@ assuming it hung.
 Needs [VitaSDK](https://vitasdk.org/) with vitaGL, vitashark, SceShaccCgExt,
 mathneon, FreeType and SDL2 installed. `SETUP.md` covers the toolchain.
 
-vitaGL must be built with the patch in `patches/` and `HAVE_SHADER_CACHE=1`,
-both in `SETUP.md`. Without the patch, vertex offsets above 64 KB are truncated and
+vitaGL must be built with the patch in `patches/`, `LOG_ERRORS=1` and
+`HAVE_SHADER_CACHE=1`, as `SETUP.md` shows. Without the patch, vertex offsets above 64 KB are truncated and
 models stretch into spikes; without the cache, effects stall for seconds the
 first time they appear.
 

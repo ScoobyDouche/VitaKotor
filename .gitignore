@@ -32,3 +32,6 @@ logs/
 
 # Downloaded APKs and other third-party files (large, machine-local)
 downloads/
+
+# Screenshots and photos used while debugging (game artwork, machine-local)
+reference/

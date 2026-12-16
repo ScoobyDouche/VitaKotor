@@ -1842,6 +1842,10 @@ static int Sys_createSound(void *self, const char *name, unsigned mode,
 
   lock();
   ent = cache_insert(sound_id, len, hkey, &pcm);
+  /* Silence stands in for an asset we could not decode or stream this time,
+   * often because every decoder was busy. Do not let the cache find it again,
+   * or the real sound would stay silent on every later play. */
+  if (ent && silent) { ent->sound_id = 0; ent->key_len = 0; }
   unlock();
   if (!ent) {
     audio_pcm_free(&pcm);

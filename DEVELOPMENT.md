@@ -96,6 +96,12 @@ wires libc/libm/C++/pthread, builds the fake JNI tables (there is no
 `JNI_OnLoad`; the entry point is `SDL_main`), mounts the OBBs, redirects the
 filesystem, and runs `SDL_main` on its own thread with vitaGL initialised there.
 
+- **Threads.** The game runs on one core. Two things run beside it:
+  `gl_thread.c` replays its GL calls on a render thread, in order, and
+  `srv_overlap.c` runs the AI tick on a worker while the scene draws. The worker
+  must not change anything the renderer reads: such calls either wait for the
+  render to end or are queued until then. Moving a character mid-draw is what
+  made heads come off in v0.5.2.
 - **Runtime prerequisites:** the four `.so` files from `apk/lib/armeabi-v7a/`
   and the OBBs (`main.obb`, `patch.obb`) in `ux0:data/kotor/`;
   `libshacccg.suprx` in `ur0:/data/`; `kubridge.skprx` installed. The GLSL
@@ -161,7 +167,9 @@ populates `gamepadButtonById` with Android indices before `SDL_main`: A/B/X/Y ar
 0..3, L1/R1 are 9/10, and the D-pad is 11..14. The `SDL_PollEvent` and
 `SDL_PeepEvents` hooks translate Vita button events into that namespace. Start
 maps to the game's own `BACKBUTTON_AS_GAMEPAD_PAUSE_ID` value, 255. Sticks
-already use the expected axis order and are passed through unchanged.
+already use the expected axis order, but `sdl_patch.c` filters their events: it
+drops brief false centrings (seen with reVita), re-sends the stick position after
+a menu closes, and holds back centred events while the d-pad is down.
 
 Touch and the gamepad run side by side. `input_patch.c` reads the front panel
 with `sceTouchPeek` each frame and pushes `SDL_FINGERDOWN`/`MOTION`/`UP` events,

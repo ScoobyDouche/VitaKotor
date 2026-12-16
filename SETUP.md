@@ -271,5 +271,5 @@ arm-vita-eabi-gcc --version
 
 - **Update the SDK/packages:** `~/vitadev/vdpm/vitasdk-update`
 - **(Re)install a single package:** `~/vitadev/vdpm/vdpm -f <name>` (e.g. `vitaGL`)
-- **Rebuild vitaGL after a source pull:** `cd ~/vitadev/vitaGL && git pull && make -j$(nproc) && make install`
+- **Rebuild vitaGL:** repeat section 4 in full. Don't `git pull`: the patch is made for commit `38d2f97`, and a build without the patch or the flags is not the one that ships.
 - **Remove everything:** `rm -rf ~/vitasdk` (and the `VITASDK`/`PATH` lines in `~/.bashrc`)
