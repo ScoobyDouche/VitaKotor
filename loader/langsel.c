@@ -197,6 +197,10 @@ void langsel_watch_begin(void) {
   sceKernelStartThread(th, 0, NULL);
 }
 
+/* The Bastila frame on the LiveArea (see livearea_launch in main.c): open the
+ * picker exactly as if L had been held. */
+void langsel_request(void) { s_latched = 1; }
+
 int langsel_run(int current, int have_key, const char *const *extra, int nextra,
                 int *out) {
   /* The Ext2 reader, like input_patch.c: main() has already selected
@@ -318,6 +322,7 @@ int langsel_list(const char *title, const char *hint,
 #else   /* !LANGSEL_ENABLE */
 
 void langsel_watch_begin(void) { }
+void langsel_request(void) { }
 
 int langsel_run(int current, int have_key, const char *const *extra, int nextra,
                 int *out) {

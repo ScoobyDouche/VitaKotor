@@ -60,6 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 #include "config.h"
 #include "audio_patch.h"
 #include "audio_mp3.h"
@@ -218,8 +219,17 @@ typedef struct {
   float  px, py, pz;                      /* emitter position, world units */
   float  mindist, maxdist;                /* rolloff range; FMOD defaults 1 / 10000 */
   float  occl;                            /* direct occlusion, 0 = clear path */
+  float  lp_l, lp_r;                      /* occlusion low-pass state, audio thread */
   int    has_pos;                         /* set3DAttributes has been called */
   unsigned gen;                           /* mix-snapshot validity; see MixSnap */
+  /* AUDIO_GUI_TRACE: this voice is a gui_* sound; grains it was mixed into and
+   * the loudest bus gain it got, written back by the mixer. */
+  uint8_t  tr;
+  unsigned tr_grains;
+  float    tr_vmax;
+  int      tr_outpk;                      /* loudest output sample while it played */
+  float    tr_d, tr_gd;                   /* last distance and 3D gain the mixer used */
+  char     tr_name[24];
 } Chan;
 
 static Snd      g_snd[MAX_SOUNDS];
@@ -635,6 +645,9 @@ typedef struct {
   unsigned nsamples, sch;
   int is3d, has_pos;
   float vol, pan, px, py, pz, mindist, maxdist, occl;
+  float lp_a, lp_l, lp_r;               /* occlusion low-pass: coefficient (1 = open), state */
+  float tr_v;                           /* AUDIO_GUI_TRACE: bus gain this grain */
+  float tr_d, tr_gd;                    /* and the distance / 3D gain behind it */
   double pos, step;
   int finish;
   unsigned underrun;
@@ -645,6 +658,24 @@ static struct { float px, py, pz, rx, ry, rz; int basis_ok; } g_mix_lis;
 /* Runs on the audio thread over the grain snapshot. */
 /* The parts of the last snap_3d_gain, for the loudness census. Audio thread. */
 static float g_snap_d = -1.0f, g_snap_gd = 1.0f, g_snap_occl = 0.0f;
+
+/* One-pole low-pass for occluded sound (see AUDIO_OCCLUSION_MUFFLE).
+ * y += a * (x - y), a = 1 - exp(-2 pi fc / 48000). The cutoff falls
+ * geometrically from fully open at 0 to about 1.5 kHz at 1.0. Precomputed:
+ * occl 0 -> open, 0.25 -> 8 kHz, 0.5 -> 4.5 kHz, 0.75 -> 2.5 kHz, 1 -> 1.5 kHz. */
+static float occl_lowpass_coef(float occl) {
+#if AUDIO_OCCLUSION_MUFFLE
+  static const float a[5] = { 1.0f, 0.6497f, 0.4446f, 0.2786f, 0.1781f };
+  if (occl <= 0.0f) return 1.0f;
+  if (occl >= 1.0f) return a[4];
+  float x = occl * 4.0f;
+  int i = (int)x;
+  return a[i] + (a[i + 1] - a[i]) * (x - (float)i);
+#else
+  (void)occl;
+  return 1.0f;
+#endif
+}
 
 static float snap_3d_gain(const MixSnap *m, float *pan_out) {
   *pan_out = m->pan;
@@ -662,7 +693,14 @@ static float snap_3d_gain(const MixSnap *m, float *pan_out) {
   float g  = mn / dd;
   g_snap_d = d; g_snap_gd = g; g_snap_occl = m->occl;
 
-  if (m->occl > 0.0f) g *= (1.0f - (m->occl > 1.0f ? 1.0f : m->occl));
+  if (m->occl > 0.0f) {
+    float o = m->occl > 1.0f ? 1.0f : m->occl;
+#if AUDIO_OCCLUSION_MUFFLE
+    g *= 1.0f - AUDIO_OCCLUSION_MAX_ATTEN * o;
+#else
+    g *= 1.0f - o;
+#endif
+  }
 
   /* Census the spread so the next log can say whether this is sane. */
   g_g3_n++;
@@ -680,7 +718,9 @@ static float snap_3d_gain(const MixSnap *m, float *pan_out) {
   if (g_mix_lis.basis_ok && d > 0.0001f) {
     float p = (dx * g_mix_lis.rx + dy * g_mix_lis.ry + dz * g_mix_lis.rz) / d;
     if (p < -1.0f) p = -1.0f; else if (p > 1.0f) p = 1.0f;
-    *pan_out = p;
+    /* The Vita's speakers are a hand-width apart: a hard pan empties one of
+     * them and reads as "quiet", not "to the side". */
+    *pan_out = p * AUDIO_3D_PAN_WIDTH;
   }
   return g;
 }
@@ -707,7 +747,22 @@ static LoudRow  g_loud[LOUD_MAX];
 static unsigned g_loud_n = 0, g_loud_dropped = 0;
 static unsigned g_occl_hist[4];          /* 0 | (0,0.5) | [0.5,0.99) | >=0.99, lifetime grains */
 
-static void loud_note(const MixSnap *m, float v) {
+/* Loudest voices of the current grain, for the limiter's log line: the game's
+ * volume times our gain times the recording's own peak. Audio thread only. */
+static const char *g_top_name[3];
+static float       g_top_est[3];
+static void top_note(const char *nm, float est) {
+  for (int i = 0; i < 3; i++)
+    if (!g_top_name[i] || est > g_top_est[i]) {
+      for (int j = 2; j > i; j--) { g_top_name[j] = g_top_name[j - 1]; g_top_est[j] = g_top_est[j - 1]; }
+      g_top_name[i] = nm; g_top_est[i] = est;
+      return;
+    }
+}
+
+static void loud_note(MixSnap *m, float v) {
+  m->tr_v = v;
+  m->tr_d = g_snap_d; m->tr_gd = g_snap_gd;
   if (m->is3d && m->has_pos) {
     float o = g_snap_occl;
     g_occl_hist[o <= 0.0f ? 0 : o < 0.5f ? 1 : o < 0.99f ? 2 : 3]++;
@@ -729,6 +784,7 @@ static void loud_note(const MixSnap *m, float v) {
     g_loud_n++;
   }
   if (m->ent) { r->peak = m->ent->peak; r->rms = m->ent->rms; }
+  top_note(r->name, v * (float)(m->ent && m->ent->peak ? m->ent->peak : 32767) / 32767.0f);
   r->grains++;
   r->vol += m->vol;
   r->fin += v;
@@ -782,6 +838,7 @@ static void loud_dump(void) {
 /* ---- mixer ---------------------------------------------------------------- */
 /* Limiter state: a global gain the mix rides instead of clipping. */
 static float    g_lim_gain = 1.0f, g_lim_min = 1.0f;
+static int      g_grain_outpk = 0;        /* loudest sample of the last grain sent out */
 static unsigned g_lim_grains = 0, g_lim_clipped = 0;
 static int32_t  g_lim_peak = 0;
 
@@ -855,6 +912,9 @@ static void mix_grain(void) {
     m->vol = ch->vol; m->pan = ch->pan;
     m->px = ch->px; m->py = ch->py; m->pz = ch->pz;
     m->mindist = ch->mindist; m->maxdist = ch->maxdist; m->occl = ch->occl;
+    m->lp_a = occl_lowpass_coef(s->is3d && ch->has_pos ? ch->occl : 0.0f);
+    m->lp_l = ch->lp_l; m->lp_r = ch->lp_r;
+    m->tr_v = -1.0f;
     m->pos = ch->pos; m->step = ch->step;
     m->finish = 0; m->underrun = 0;
   }
@@ -985,6 +1045,10 @@ static void mix_grain(void) {
         float frac = (float)(m->pos - (double)i0);
         float l = l0 + (l1 - l0) * frac;
         float r = r0 + (r1 - r0) * frac;
+        if (m->lp_a < 1.0f) {
+          m->lp_l += m->lp_a * (l - m->lp_l); l = m->lp_l;
+          m->lp_r += m->lp_a * (r - m->lp_r); r = m->lp_r;
+        }
         g_acc[i * 2]     += (int32_t)(l * gl);
         g_acc[i * 2 + 1] += (int32_t)(r * gr);
         m->pos += m->step;
@@ -1027,6 +1091,10 @@ static void mix_grain(void) {
         l = a0 + (b0 - a0) * frac;
         r = a1 + (b1 - a1) * frac;
       }
+      if (m->lp_a < 1.0f) {
+        m->lp_l += m->lp_a * (l - m->lp_l); l = m->lp_l;
+        m->lp_r += m->lp_a * (r - m->lp_r); r = m->lp_r;
+      }
       g_acc[i * 2]     += (int32_t)(l * gl);
       g_acc[i * 2 + 1] += (int32_t)(r * gr);
       m->pos += m->step;
@@ -1059,6 +1127,26 @@ static void mix_grain(void) {
     int32_t a = g_acc[i] < 0 ? -g_acc[i] : g_acc[i];
     if (a > peak) peak = a;
   }
+#if AUDIO_SOFT_LIMIT
+  /* Dec 19, Sound Effects at 100: combat summed to 2.9x full scale in 571
+   * grains, and riding the whole mix down to 0.35 with a ~2 s recovery is
+   * "everything went quiet, then came back". Two stages instead:
+   *  - a soft clipper rounds off everything above 80% of full scale, sample by
+   *    sample, so a short peak loses its tip instead of ducking every other
+   *    voice for seconds;
+   *  - the global gain only rides peaks beyond LIM_HEADROOM (what the clipper
+   *    can absorb without audibly squashing), with a ~0.2 s release. */
+  #define LIM_HEADROOM 2.0f
+  const float ceil_lvl = 32767.0f * LIM_HEADROOM;
+  float target = 1.0f;
+  if (peak > 32767) {
+    g_lim_clipped++;
+    if (peak > g_lim_peak) g_lim_peak = peak;
+    if ((float)peak > ceil_lvl) target = ceil_lvl / (float)peak;
+  }
+  if (target < g_lim_gain) g_lim_gain = target;              /* instant attack */
+  else g_lim_gain += (target - g_lim_gain) * 0.10f;          /* ~0.2 s release */
+#else
   float target = 1.0f;
   if (peak > 32767) {
     target = 32767.0f / (float)peak;
@@ -1067,15 +1155,57 @@ static void mix_grain(void) {
   }
   if (target < g_lim_gain) g_lim_gain = target;              /* instant attack */
   else g_lim_gain += (target - g_lim_gain) * 0.02f;          /* gentle release */
+#endif
   if (g_lim_gain < g_lim_min) g_lim_min = g_lim_gain;
   g_lim_grains++;
 
+  /* Name what overloaded the bus: throttled, and only for real overs. */
+  if (peak > 32767 + 32767 / 4) {
+    static unsigned last_grain = 0, nlog = 0;
+    if (nlog < 60 && g_lim_grains - last_grain >= 48) {
+      last_grain = g_lim_grains; nlog++;
+      log_printf("[snd] over: peak %.1fx full scale, gain %.2f | loudest %s %.2f, %s %.2f, %s %.2f",
+                 (double)peak / 32767.0, (double)g_lim_gain,
+                 g_top_name[0] ? g_top_name[0] : "-", (double)g_top_est[0],
+                 g_top_name[1] ? g_top_name[1] : "-", (double)g_top_est[1],
+                 g_top_name[2] ? g_top_name[2] : "-", (double)g_top_est[2]);
+    }
+  }
+  g_top_name[0] = g_top_name[1] = g_top_name[2] = NULL;
+
+  int outpk = 0;
   for (int i = 0; i < OUT_GRAIN * OUT_CH; i++) {
-    int32_t v = (int32_t)((float)g_acc[i] * g_lim_gain);
+    float x = (float)g_acc[i] * g_lim_gain;
+#if AUDIO_SOFT_LIMIT
+    /* Linear to 80%, then a tanh shoulder that approaches full scale and never
+     * passes it. Only samples above the knee pay for tanhf. */
+    const float knee = 0.8f * 32767.0f, room = 32767.0f - knee;
+    float ax = x < 0.0f ? -x : x;
+    if (ax > knee) {
+      float y = knee + room * tanhf((ax - knee) / room);
+      x = x < 0.0f ? -y : y;
+    }
+#endif
+#if AUDIO_KEEPALIVE_NOISE
+    /* Never send digital silence: a faint triangular-PDF hiss, about -72 dBFS,
+     * far below anything audible on the speaker. Dec 19: menu clicks were loud
+     * only while music kept the output busy, quiet after silence, on the Vita
+     * speaker -- consistent with the output stage settling during zeros. */
+    {
+      static uint32_t rng = 0x9e3779b9u;
+      rng = rng * 1664525u + 1013904223u; int a = (int)(rng >> 24);
+      rng = rng * 1664525u + 1013904223u; int b = (int)(rng >> 24);
+      x += (float)((a - b) * AUDIO_KEEPALIVE_NOISE) / 255.0f;
+    }
+#endif
+    int32_t v = (int32_t)x;
     if (v >  32767) v =  32767;
     if (v < -32768) v = -32768;
     g_out[i] = (int16_t)v;
+    int av = v < 0 ? -v : v;
+    if (av > outpk) outpk = av;
   }
+  g_grain_outpk = outpk;
 
   /* Reconcile only snapshots whose channel identity and position were not
    * changed by the game during the unlocked mix. */
@@ -1092,6 +1222,13 @@ static void mix_grain(void) {
     Chan *ch = m->ch;
     if (ch->gen != m->gen || !ch->used || !ch->playing || !ch->snd) continue;
     ch->pos = m->pos;
+    ch->lp_l = m->lp_l; ch->lp_r = m->lp_r;
+    if (ch->tr && m->tr_v >= 0.0f) {
+      ch->tr_grains++;
+      if (m->tr_v > ch->tr_vmax) ch->tr_vmax = m->tr_v;
+      if (g_grain_outpk > ch->tr_outpk) ch->tr_outpk = g_grain_outpk;
+      ch->tr_d = m->tr_d; ch->tr_gd = m->tr_gd;
+    }
     if (m->finish) chan_finish(ch);
   }
   unlock();
@@ -1247,6 +1384,48 @@ static unsigned g_pause_set = 0, g_pause_clr = 0;
  * brings back ambience the game believes it already has. Whether this window is
  * wide enough to explain log4's decay is what `END on steal / lost` is there to
  * answer; see the note on g_played in the stats line. */
+/* ---- menu sound trace (AUDIO_GUI_TRACE) -----------------------------------
+ * Dec 19 report: menu sounds are loud, then "disappear" while navigating fast.
+ * The census showed every request played, so follow each gui_* voice by name:
+ * play, pause changes, volume, stop, steal, release and END, each with how many
+ * grains the mixer actually gave it and the loudest bus gain it reached.
+ * Captured under the lock, printed after it. */
+#if AUDIO_GUI_TRACE
+#define GUI_TRACE_MAX 5000
+static unsigned g_gui_lines = 0;
+typedef struct { char name[24]; int chan; unsigned grains; float vmax, vol; int paused, playing, outpk;
+                 int is3d; float d, gd, mn, mx, occl; } GuiSnap;
+static int gui_snap(const Chan *c, GuiSnap *g) {
+  if (!c->tr || g_gui_lines >= GUI_TRACE_MAX) return 0;
+  memcpy(g->name, c->tr_name, sizeof g->name);
+  g->chan = (int)(c - g_chan);
+  g->grains = c->tr_grains; g->vmax = c->tr_vmax; g->vol = c->vol; g->outpk = c->tr_outpk;
+  g->is3d = c->snd && c->snd->is3d && c->has_pos;
+  g->d = c->tr_d; g->gd = c->tr_gd; g->mn = c->mindist; g->mx = c->maxdist; g->occl = c->occl;
+  g->paused = c->paused; g->playing = c->playing;
+  return 1;
+}
+static void gui_log(const GuiSnap *g, const char *ev) {
+  /* Non-menu sounds (AUDIO_ALL_SFX_TRACE): one line per play, when it ends. */
+  if (strncmp(g->name, "gui_", 4) && strcmp(ev, "END") && strncmp(ev, "stop", 4) &&
+      strcmp(ev, "STOLEN") && strcmp(ev, "release")) return;
+  g_gui_lines++;
+  if (g->is3d)
+    log_printf("[gui] %-9s %-16s chan %-2d vol %.2f | mixed %u grains, max bus %.2f, out peak %d"
+               " | 3D d %.1f m, min/max %.1f/%.1f, dist gain %.2f, occl %.2f",
+               ev, g->name, g->chan, g->vol, g->grains, g->vmax, g->outpk,
+               g->d, g->mn, g->mx, g->gd, g->occl);
+  else
+    log_printf("[gui] %-9s %-14s chan %-2d vol %.2f paused %d playing %d | mixed %u grains, max bus %.2f, out peak %d",
+               ev, g->name, g->chan, g->vol, g->paused, g->playing, g->grains, g->vmax, g->outpk);
+}
+static GuiSnap g_gui_stolen; static int g_gui_stolen_set = 0;   /* under the lock */
+#else
+typedef struct { int playing; } GuiSnap;   /* the fields read outside the probe */
+static inline int  gui_snap(const void *c, GuiSnap *g) { (void)c; (void)g; return 0; }
+static inline void gui_log(const GuiSnap *g, const char *ev) { (void)g; (void)ev; }
+#endif
+
 static void chan_retire(Chan *c) {
   if (!c->used || !c->end_pending || !c->cb) return;   /* nothing owed to anyone */
   for (int i = MAX_PLAY_CHANNELS; i < MAX_CHANNELS; i++) {
@@ -1280,6 +1459,10 @@ static Chan *chan_alloc(void) {
     if (!c->playing) { if (!oldest_done || c->stamp < oldest_done->stamp) oldest_done = c; }
     else             { if (!oldest_live || c->stamp < oldest_live->stamp) oldest_live = c; }
   }
+#if AUDIO_GUI_TRACE
+  Chan *victim = oldest_done ? oldest_done : oldest_live;
+  if (victim && gui_snap(victim, &g_gui_stolen)) g_gui_stolen_set = 1;
+#endif
   if (oldest_done) { g_steals++;      chan_retire(oldest_done); return chan_take(oldest_done); }
   if (oldest_live) { g_steals_live++; chan_retire(oldest_live); return chan_take(oldest_live); }
   return NULL;
@@ -1349,12 +1532,14 @@ static int Sys_update(void *self) {
    * trip per channel with one per update. */
   struct { Chan *c; chan_cb cb; int retire; } pend[MAX_CHANNELS];
   int npend = 0;
+  GuiSnap gend[8]; int ngend = 0;
   lock();
   for (int i = 0; i < MAX_CHANNELS; i++) {
     if (i >= g_nchannels && i < MAX_PLAY_CHANNELS) continue;   /* never allocated */
     Chan *c = &g_chan[i];
     if (c->end_pending && c->cb) {
       c->end_pending = 0;
+      if (ngend < 8 && gui_snap(c, &gend[ngend])) ngend++;
       pend[npend].c = c;
       pend[npend].cb = c->cb;
       pend[npend].retire = (i >= MAX_PLAY_CHANNELS);
@@ -1362,6 +1547,7 @@ static int Sys_update(void *self) {
     }
   }
   unlock();
+  for (int k = 0; k < ngend; k++) gui_log(&gend[k], "END");
   for (int k = 0; k < npend; k++) {
     g_ends_fired++;
     pend[k].cb(pend[k].c, FMOD_CHANNELCONTROL_CHANNEL,
@@ -1650,7 +1836,7 @@ static int Sys_createSound(void *self, const char *name, unsigned mode,
   /* The companion's SFX buffer is transient and is sometimes reused before a
    * later request for the same resource. Prefer its stable resource ID so a
    * cached decode can be found without touching stale bytes. */
-  unsigned *context = (mode & FMOD_OPENMEMORY) ? sfx_context_slot() : NULL;
+  unsigned *context = sfx_context_slot();   /* named by FmodCreateSound or FmodCreateStream */
   unsigned sound_id = context ? *context : 0;
   lock();
   PcmEntry *ent = cache_find_id(sound_id);
@@ -1940,10 +2126,21 @@ static int Sys_playSound(void *self, void *sound, void *group, int paused, void 
     c->pan     = 0.0f;
     c->paused  = paused ? 1 : 0;
     c->playing = 1;
-    c->mindist = 1.0f;                 /* FMOD defaults until the game says else */
+    /* Until the game says else. FMOD's own default is 1 m, and the game never
+     * says for voice sounds (soundset cries, barks, the player's grunts): Dec 19
+     * trace, all at min/max 1.0/10000 while the camera listener sits ~2 m behind
+     * the player, so a melee kill's death cry played at 0.3-0.5. */
+    c->mindist = AUDIO_3D_DEFAULT_MINDIST;
     c->maxdist = 10000.0f;
     c->occl    = 0.0f;
+    c->lp_l    = c->lp_r = 0.0f;
     c->has_pos = 0;
+#if AUDIO_GUI_TRACE
+    if (!s->st && s->ent && (AUDIO_ALL_SFX_TRACE || !strncmp(s->ent->name, "gui_", 4))) {
+      c->tr = 1;
+      memcpy(c->tr_name, s->ent->name, sizeof c->tr_name);
+    }
+#endif
     /* Claim the stream for this channel and start it from the top. pos is 0
      * above, so the window has to be 0 too -- and the decoder has to be rewound
      * with it, or a replayed track would decode from wherever the last one
@@ -1954,9 +2151,18 @@ static int Sys_playSound(void *self, void *sound, void *group, int paused, void 
     }
   }
   VoSnap vs; int vo = c ? vo_snap(c, &vs) : 0;
+  GuiSnap gs; int gp = c ? gui_snap(c, &gs) : 0;
+#if AUDIO_GUI_TRACE
+  GuiSnap gst; int gsteal = g_gui_stolen_set;
+  if (gsteal) { gst = g_gui_stolen; g_gui_stolen_set = 0; }
+#endif
   unlock();
+#if AUDIO_GUI_TRACE
+  if (gsteal) gui_log(&gst, "STOLEN");
+#endif
   if (!c) { g_play_nochan++; return FMOD_ERR_INVALID_PARAM; }
   if (vo) vo_log(&vs, paused ? "play(p)" : "play");
+  if (gp) gui_log(&gs, paused ? "play(p)" : "play");
   if (outch) *outch = c;
   if (g_played < 24)
     log_printf("[snd] playSound -> chan %d (%u ms, paused=%d)",
@@ -2001,9 +2207,11 @@ static int Snd_release(void *self) {
   lock();
   g_rel_calls++;
   VoSnap rv; int rvo = 0;
+  GuiSnap grs; int grel = 0;
   for (int i = 0; i < g_nchannels; i++)
     if (g_chan[i].used && g_chan[i].snd == s) {
       if (g_chan[i].playing && !rvo) rvo = vo_snap(&g_chan[i], &rv);
+      if (!grel) grel = gui_snap(&g_chan[i], &grs);
       if (g_chan[i].playing)     g_rel_kill_live++;   /* died with no END at all */
       if (g_chan[i].end_pending) g_rel_kill_pend++;   /* END built, never sent */
       g_chan[i].playing = 0; g_chan[i].used = 0;
@@ -2032,6 +2240,7 @@ static int Snd_release(void *self) {
   s->tag[0] = 0;
   unlock();
   if (rvo) vo_log(&rv, "release");
+  if (grel) gui_log(&grs, "release");
   /* No audio thread to hand it to (output never opened, or shutting down), so
    * nothing can be inside it and closing here is safe. */
   if (st && !handed) stream_close(st);
@@ -2071,10 +2280,12 @@ static int Ch_stop(void *self) {
    * of those and every slot is held (log193). The caller's slot is Reset
    * straight after stop() either way, so doing nothing is the correct stop. */
   VoSnap vs; int vo = vo_snap(c, &vs);
+  GuiSnap gs; int gp = gui_snap(c, &gs);
   if (g_stop_owner && c->used && c->userdata != g_stop_owner) {
     g_stop_foreign++;
     unlock();
     if (vo) vo_log(&vs, "REFUSED");
+    if (gp) gui_log(&gs, "REFUSED");
     return FMOD_OK;
   }
   const char *vev = !c->used ? "stop-st" : c->playing ? "stop" : "stop-end";
@@ -2086,8 +2297,12 @@ static int Ch_stop(void *self) {
   c->end_pending = 0;
   c->cb      = NULL;
   c->gen     = ++g_chan_gen;
+#if AUDIO_GUI_TRACE
+  c->tr      = 0;
+#endif
   unlock();
   if (vo) vo_log(&vs, vev);
+  if (gp) gui_log(&gs, !gs.playing ? "stop-done" : "stop-LIVE");
   return FMOD_OK;
 }
 /* Who paused it. A long stream paused while the menus were in use and never
@@ -2096,16 +2311,75 @@ static int Ch_stop(void *self) {
  * libandroid_port callers: PauseChannel 0x74028, ResumeChannel 0x7409e,
  * PauseAll 0x7316a, ResumeAll 0x731bc, CheckAppBackgroundStatus 0x72ee8,
  * HandleChannelEnd 0x74a74. Reads the return address, so never wrap this. */
+/* Resuming a voice that has already finished.
+ *
+ * Real FMOD frees a channel when its sound ends, and every call on the old
+ * handle fails from then on. The port relies on that: ResumeChannel (0x740d4)
+ * and HandleChannelEnd's restart branch (0x74c1c) both call setPaused(false)
+ * and, if it FAILS, call RebootChannel -- a fresh playSound of the same sound.
+ * Either way they then clear ChannelInfo +24/+28, i.e. "not paused, not ended".
+ *
+ * We used to answer FMOD_OK. Nothing was replayed, and +28 was cleared on a
+ * voice that would never send another END, so the game believed that sound was
+ * playing for the rest of the session and only ever "resumed" it again. Dec 19
+ * trace: a menu press landed in the gap between a 3 ms gui_scroll finishing and
+ * its END being delivered; from then on every press in every menu did pause +
+ * resume on the dead voice and no menu sound played again.
+ *
+ * So fail the unpause like FMOD does, and let the game reboot the channel. The
+ * old voice is retired here -- RebootChannel overwrites the game's pointer to
+ * it -- including any END it had not delivered yet, which would otherwise land
+ * on the ChannelInfo the reboot just handed to the new voice. */
+#define FMOD_ERR_INVALID_HANDLE 30
+static unsigned g_dead_resumes = 0;
+
 static int Ch_setPaused(void *self, int paused) {
   uintptr_t ra = (uintptr_t)__builtin_return_address(0);
   if (!chan_valid(self)) return FMOD_ERR_INVALID_PARAM;
   lock();                       /* the mixer reads this flag on the audio thread */
   Chan *c = (Chan *)self;
+#if AUDIO_DEAD_RESUME_REPLAY
+  /* Only after a pause. The restart pattern is PauseChannel then
+   * ResumeChannel on a voice that already ended (paused while finished). A
+   * resume with no pause before it is the game resuming everything as a menu
+   * closes, and a voice that simply ran out while the menu was open must stay
+   * ended: failing that one made the 8 s battle-end sting replay on every menu
+   * exit (log 2026-12-19-music-replay, stream "40" from ResumeChannel x3). */
+  if (!paused && c->paused && c->used && !c->playing && c - g_chan < MAX_PLAY_CHANNELS) {
+    GuiSnap dgs; int dgp = gui_snap(c, &dgs);
+    char name[24] = "?";
+    const Snd *ds = c->snd;
+    if (ds && ds->ent && ds->ent->name[0]) memcpy(name, ds->ent->name, sizeof name);
+    else if (ds && ds->tag[0]) { memcpy(name, ds->tag, sizeof ds->tag); name[sizeof ds->tag - 1] = 0; }
+    name[sizeof name - 1] = 0;
+    int had_end = c->end_pending;
+    c->used = 0; c->end_pending = 0; c->cb = NULL; c->paused = 0;
+    c->gen = ++g_chan_gen;
+#if AUDIO_GUI_TRACE
+    c->tr = 0;
+#endif
+    unsigned n = ++g_dead_resumes;
+    unlock();
+    if (dgp) gui_log(&dgs, "DEAD-res");
+    if (n <= 40 || n % 100 == 0) {
+      uintptr_t off = (ra >= port_mod.text_base && ra < port_mod.text_base + port_mod.text_size)
+                      ? (ra & ~1u) - port_mod.text_base : 0;
+      log_printf("[snd] resume of finished voice %s chan %d (END %s) from port+0x%x -> "
+                 "handle dead, game replays it (%u so far)",
+                 name, (int)(c - g_chan), had_end ? "still pending, dropped" : "already sent",
+                 (unsigned)off, n);
+    }
+    return FMOD_ERR_INVALID_HANDLE;
+  }
+#endif
   VoSnap vs;
   int vo = (c->used && c->paused != (paused ? 1 : 0)) ? vo_snap(c, &vs) : 0;
+  GuiSnap gs;
+  int gp = (c->used && c->paused != (paused ? 1 : 0)) ? gui_snap(c, &gs) : 0;
   c->paused = paused ? 1 : 0;
   if (paused) g_pause_set++; else g_pause_clr++;
   unlock();
+  if (gp) gui_log(&gs, paused ? "pause" : "resume");
   if (vo) {
     uintptr_t off = (ra >= port_mod.text_base && ra < port_mod.text_base + port_mod.text_size)
                     ? (ra & ~1u) - port_mod.text_base : 0;
@@ -2120,6 +2394,12 @@ static int Ch_setVolume(void *self, uint32_t v) {          /* softfp float */
   Chan *c = (Chan *)self;
   float f = u2f(v);
   if (f < 0.0f) f = 0.0f; else if (f > 1.0f) f = 1.0f;
+#if AUDIO_GUI_TRACE
+  if (c->tr && fabsf(f - c->vol) > 0.005f) {
+    GuiSnap gs;
+    if (gui_snap(c, &gs)) { char ev[16]; snprintf(ev, sizeof ev, "vol->%.2f", f); gui_log(&gs, ev); }
+  }
+#endif
   c->vol = f;
   if (c->snd && c->snd->is3d) {
     g_vol_n3d++;

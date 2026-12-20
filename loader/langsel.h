@@ -37,6 +37,9 @@
  * langsel_run() consumes the latch and stops the watcher. */
 void langsel_watch_begin(void);
 
+/* Open the picker this boot, as if L were held (LiveArea Bastila frame). */
+void langsel_request(void);
+
 /* The game's own languages are the first rows, in INI_LANG_* order. */
 #define LANGSEL_BUILTIN 5
 

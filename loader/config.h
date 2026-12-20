@@ -462,6 +462,67 @@
 // Set to 0 to go back to every source at full volume, dead centre.
 #define AUDIO_3D_ATTENUATION 1
 
+// What the game's occlusion does to a sound. The game works it out itself
+// (GetObstructionFactor: +0.4 for each wall and +0.55 for each placeable on
+// the line from the sound to the listener, capped at 1.0) and the Android
+// port hands it to FMOD, which was initialised with flags=0 and so turns it
+// into plain volume: 1.0 is silence. A chest's sound starts inside the chest,
+// the line hits the chest's own model and comes out at 1.0, so opening or
+// closing a footlocker 2.6 m away was mixed at gain 0.000 (log v053-test).
+// PC KOTOR ran this through EAX, which muffles rather than mutes.
+//
+// So: full occlusion takes AUDIO_OCCLUSION_MAX_ATTEN off the volume (0.6 is
+// about -8 dB) and runs the sound through a one-pole low-pass that closes
+// as occlusion rises. Set AUDIO_OCCLUSION_MUFFLE to 0 for the Android
+// behaviour (linear volume, 1.0 = silent).
+// Full-volume radius, in metres, for 3D sounds the game gives no min/max
+// distance -- every voice sound (death cries, barks, the player's grunts). FMOD's
+// default is 1.0, and the listener is the camera ~2 m behind the player, so
+// those played at a third to a half even in melee (Dec 19). Sounds the game sets
+// a range for are unaffected.
+#define AUDIO_3D_DEFAULT_MINDIST 4.0f
+
+// How far 3D sounds pan: 1.0 = a sound at the side plays from one speaker
+// only, 0.5 = the far speaker keeps half. Vita speakers sit close together.
+#define AUDIO_3D_PAN_WIDTH 0.5f
+
+// The game's 3D voice cap (swkotor.ini "Number 3D Voices", engine range 16-63).
+// The loader raises a lower value to this at boot; 16 ran out in fights and the
+// game stopped sounds (a death cry) to make room. 0 = leave the ini alone.
+#define AUDIO_MIN_3D_VOICES 32
+
+#define AUDIO_OCCLUSION_MUFFLE    1
+#define AUDIO_OCCLUSION_MAX_ATTEN 0.6f
+
+// Probe: one [gui] log line per menu sound (gui_*) for each play, pause change,
+// volume change, stop, steal, release and END, with how many 21 ms grains the
+// mixer actually gave it and the loudest bus gain it reached. Capped at 1500
+// lines. For the Dec 19 "menu sounds vanish when navigating fast" report;
+// set back to 0 before a release.
+#define AUDIO_GUI_TRACE 0
+// With AUDIO_GUI_TRACE: also one [gui] line per in-memory sound effect when it
+// ends or is stopped (name, volume, mixed level, output peak). Probe for the
+// Dec 19 "enemy death sounds are quiet" report; 0 before a release.
+#define AUDIO_ALL_SFX_TRACE 0
+
+// Resuming a voice whose sound already ended fails, as it does in real FMOD,
+// so the port's ResumeChannel / HandleChannelEnd fall back to RebootChannel
+// (a fresh play). Answering OK left the game convinced the sound was still
+// playing, forever: after one fast-navigation race every menu went silent
+// (Dec 19). 0 = old behaviour.
+#define AUDIO_DEAD_RESUME_REPLAY 1
+
+// How the mix handles going over full scale. 1: soft-clip peaks above 80%
+// and only turn the whole mix down for peaks beyond 2x, recovering in ~0.2 s.
+// 0: the old limiter, which turned everything down for any over and took ~2 s
+// to come back (heard as sound going quiet in and after combat at SFX 100).
+#define AUDIO_SOFT_LIMIT 1
+
+// Peak amplitude (in 16-bit steps) of a faint hiss mixed into every output
+// sample so the Vita never receives pure digital silence. 8 is about -72 dBFS.
+// Test for menu clicks coming out quiet after silence (Dec 19). 0 = off.
+#define AUDIO_KEEPALIVE_NOISE 8
+
 // Handedness of the 3D listener basis. FMOD Ex is left-handed by default and
 // only switches when the game passes FMOD_INIT_3D_RIGHTHANDED to System::init.
 // The two conventions produce exactly opposite right vectors, i.e. a mirrored

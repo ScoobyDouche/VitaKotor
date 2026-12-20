@@ -29,7 +29,9 @@ set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 # is one page -- so a build fails with "Cannot allocate N bytes for SCE data at
 # end of segment 0" as soon as .text lands in the wrong place. It did, over 32
 # bytes. At 64 KB the slack is a page of 64 KB rather than 4 KB, which is 14x
-# what the SCE data needs and is a floor rather than a coincidence.
+# what the SCE data needs -- but it is NOT a floor: the slack is 64 KB minus
+# where .text ends inside its last 64 KB (4176 bytes on Dec 19 2026). See
+# KOTOR_SCE_PAD below; tools/check_sce_gap.sh reports the gap after each link.
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -D_GNU_SOURCE -Wl,-q -Wl,-z,max-page-size=0x10000 -Wall -O2 -fno-optimize-sibling-calls")
 set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -std=c++11 -Wno-write-strings")
 
@@ -205,6 +207,9 @@ else()
                   "the mod menu button keeps its Google Play art")
 endif()
 
+add_custom_command(TARGET KOTOR POST_BUILD
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tools/check_sce_gap.sh $ENV{VITASDK}/bin/arm-vita-eabi-readelf $<TARGET_FILE:KOTOR>
+  VERBATIM)
 vita_create_self(eboot.bin KOTOR UNSAFE)
 vita_create_vpk(KOTOR.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
@@ -212,6 +217,7 @@ vita_create_vpk(KOTOR.vpk ${VITA_TITLEID} eboot.bin
   FILE ${CMAKE_SOURCE_DIR}/sce_sys/icon0.png sce_sys/icon0.png
        ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
        ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+       ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/tap.png sce_sys/livearea/contents/tap.png
        ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
        ${SHADER_VPK_FILES}
        ${FONT_VPK_FILES}

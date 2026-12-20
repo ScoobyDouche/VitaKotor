@@ -73,6 +73,11 @@ static void read_active(char *out, int outsz) {
   out[strcspn(out, "\r\n")] = '\0';
 }
 
+static int s_requested = 0;
+/* The Revan frame on the LiveArea (see livearea_launch in main.c). Call before
+ * modset_scan(). */
+void modset_request_menu(void) { s_requested = 1; }
+
 int modset_scan(void) {
   s_count = 0;
   s_active = -1;
@@ -83,6 +88,10 @@ int modset_scan(void) {
   if (s_menu) {
     sceIoRemove(MENU_FLAG);
     log_printf("[mods] the Google Play button asked for the mod menu");
+  }
+  if (s_requested) {
+    s_menu = 1;
+    log_printf("[mods] the LiveArea (Revan) asked for the mod menu");
   }
 
   SceUID d = sceIoDopen(MODS_DIR);

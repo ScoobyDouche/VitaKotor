@@ -35,6 +35,8 @@
 
 /* Look for mod-set folders and restore the saved choice. Call once, before the
  * game opens any file. Returns how many sets were found. */
+/* Open the mod menu this boot (LiveArea Revan frame). Call before modset_scan(). */
+void modset_request_menu(void);
 int modset_scan(void);
 
 int modset_count(void);

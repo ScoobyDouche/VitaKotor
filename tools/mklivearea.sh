@@ -4,6 +4,7 @@
 #   icon0.png    128x128   home-screen bubble
 #   bg.png       840x500   LiveArea background
 #   startup.png  280x158   gate image
+#   tap.png      160x300   invisible tap target in the Revan/Bastila frames
 #
 # Requires ImageMagick. Source art is read from apk/, which is gitignored.
 set -euo pipefail
@@ -17,6 +18,8 @@ REVAN="$ROOT/apk/livearea/revan.jpeg"
 BASTILA="$ROOT/apk/livearea/bastila.jpeg"
 # A Sith holocron on a curtain backdrop, centred between the gate and the caption.
 HOLOCRON="$ROOT/apk/livearea/holocron.png"
+# Main-menu button art, for the lettering of the Mods / Language labels.
+PATCH_OBB="$ROOT/com.aspyr.swkotor/patch.53.com.aspyr.swkotor.obb"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -25,6 +28,7 @@ trap 'rm -rf "$TMP"' EXIT
 [ -f "$REVAN" ]   || { echo "missing $REVAN"   >&2; exit 1; }
 [ -f "$BASTILA" ] || { echo "missing $BASTILA" >&2; exit 1; }
 [ -f "$HOLOCRON" ] || { echo "missing $HOLOCRON" >&2; exit 1; }
+[ -f "$PATCH_OBB" ] || { echo "missing $PATCH_OBB" >&2; exit 1; }
 
 # The Vita package installer rejects the entire VPK with error 0x8010113D if any
 # sce_sys PNG is not 8-bit indexed, so everything here is written through PNG8.
@@ -142,8 +146,18 @@ convert "$TMP/bg6.png" \
         -fill '#c9a227' -stroke none \
         -font DejaVu-Sans -pointsize 15 \
         -gravity South -annotate +0+12 'PlayStation Vita port' \
-        -alpha off "$TMP/bg_final.png"
+        -alpha off "$TMP/bg_caption.png"
+# "<- Mods" and "Language ->" either side of the holocron, pointing at the
+# characters whose frames open them (template.xml), in the game's own lettering.
+# Needs the patch OBB for that art.
+python3 "$ROOT/tools/livearea_labels.py" "$PATCH_OBB" "$TMP/bg_caption.png" "$TMP/bg_final.png"
 png8 "$TMP/bg_final.png" "$OUT/livearea/contents/bg.png"
+
+# The frames over Revan and Bastila carry their tap targets in an invisible
+# image: a liveitem needs something in it, and the labels above say what it
+# does. (A cut-out of each character, to darken it on touch, was tried: a frame
+# only reaches head to waist, and the Vita draws it lighter than bg.png.)
+convert -size 160x300 xc:none "PNG8:$OUT/livearea/contents/tap.png"
 
 # ---------------------------------------------------------------- startup.png
 # The gate. Same treatment, tighter crop, logo fills it.
@@ -168,4 +182,5 @@ echo "wrote:"
 identify -format '  %f  %wx%h  %b\n' \
   "$OUT/icon0.png" \
   "$OUT/livearea/contents/bg.png" \
-  "$OUT/livearea/contents/startup.png"
+  "$OUT/livearea/contents/startup.png" \
+  "$OUT/livearea/contents/tap.png"

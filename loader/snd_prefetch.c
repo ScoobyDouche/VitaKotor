@@ -258,12 +258,21 @@ static void replay(void) {
              g_gen != gen ? " (cut short: another module opened)" : "");
 }
 
+/* Woken by a module open (replay that module) or by snd_prefetch_report
+ * (just save). Saving used to happen only on the next module open, so a session
+ * that ended in the area it started in -- every test in logs Dec 16 -- threw
+ * away everything it learned, and each launch began from the same 76 sounds. */
 static int worker(SceSize args, void *argp) {
   (void)args; (void)argp;
+  unsigned replayed_gen = 0;
   for (;;) {
     sceKernelWaitSema(g_wake, 1, NULL);
-    save_file();        /* what the previous module taught us */
-    replay();
+    save_file();
+    unsigned gen = g_gen;
+    if (gen != replayed_gen) {
+      replayed_gen = gen;
+      replay();
+    }
   }
   return 0;
 }
@@ -291,6 +300,7 @@ void snd_prefetch_init(snd_prefetch_decode_fn decode) {
 
 void snd_prefetch_report(void) {
   static unsigned last, last_served;
+  if (g_rec && g_dirty) sceKernelSignalSema(g_wake, 1);   /* keep what was learned */
   if (!g_rec || (g_learned == last && g_served == last_served)) return;
   last = g_learned; last_served = g_served;
   log_printf("[sndpf] learned %u new sounds this session (%u could not be placed), %u known; "

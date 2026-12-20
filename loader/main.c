@@ -1208,7 +1208,14 @@ static void *FmodCreateStream_probe(void *self, char *name, void *rw, int c, int
                                     int e, int f, int g) {
   g_fmod_createstream++;
   createstream_churn(name ? name : "?");
-  return FmodCreateStream_orig(self, name, rw, c, d, e, f, g);
+  /* Name the sound for the census and trace, as FmodCreateSound does: the
+   * FMOD-level name of a stream is only the port's numeric id. */
+  unsigned previous_id = audio_sfx_context_push(0x80000000u | (unsigned)g_fmod_createstream);
+  audio_sfx_context_name(name);
+  void *rc = FmodCreateStream_orig(self, name, rw, c, d, e, f, g);
+  audio_sfx_context_name(NULL);
+  audio_sfx_context_pop(previous_id);
+  return rc;
 }
 static void *(*FmodCloseStream_orig)(void *, unsigned) = NULL;
 static void *(*FmodReleaseSound_orig)(void *, int) = NULL;
@@ -1556,6 +1563,32 @@ static int ini_replace_file(const char *path, const char *out, size_t need) {
 // footlockers 0.09, blasters 0.10, against ambience at 0.2-0.6, all with SFX
 // at 100. Exactly the floor is the signature; nobody picks it by hand, and any
 // other value is left alone.
+// Tapping Revan or Bastila on the LiveArea launches the game with a parameter
+// (sce_sys/livearea/contents/template.xml: <target>psla:mods</target> and
+// psla:language). Read it once at boot and open the matching picker, the same
+// ones the Google Play button and holding L open.
+static void livearea_launch(void) {
+  SceAppUtilInitParam init;
+  SceAppUtilBootParam boot;
+  memset(&init, 0, sizeof init);
+  memset(&boot, 0, sizeof boot);
+  sceAppUtilInit(&init, &boot);          // harmless if something already did
+  static SceAppUtilAppEventParam ev;
+  memset(&ev, 0, sizeof ev);
+  int r = sceAppUtilReceiveAppEvent(&ev);
+  if (r < 0 || ev.type == 0) return;     // a plain Start: nothing to do
+  static char arg[1024];
+  memset(arg, 0, sizeof arg);
+  if (ev.type != 0x05 || sceAppUtilAppEventParseLiveArea(&ev, arg) < 0) {
+    log_printf("[livearea] launch event type 0x%x, not a LiveArea target", ev.type);
+    return;
+  }
+  arg[sizeof arg - 1] = 0;
+  log_printf("[livearea] launched from the LiveArea with \"%s\"", arg);
+  if (strstr(arg, "mods"))     modset_request_menu();
+  if (strstr(arg, "language")) langsel_request();
+}
+
 static void repair_sound_bias(void) {
   const char *path = g_ini_path ? g_ini_path : kIniPaths[0];
   char *text = read_whole_ini(path);
@@ -1575,6 +1608,36 @@ static void repair_sound_bias(void) {
     log_printf("[snd] swkotor.ini: 2D3D Bias=%s was the clamp floor left by the old "
                "strtod bug -- reset to the engine default 1.00", val);
   free(out);
+}
+
+// Raise the game's 3D voice cap. With the default 16 a fight runs out: Dec 19,
+// Davik's estate, the game held ~13 3D voices for blaster shots alone (it keeps
+// each until it has processed the END, up to ~1 s late) plus looping ambience,
+// and freed one by stopping a Rodian's death cry 0.7 s in. The engine accepts
+// 16..63 (CExoSoundInternal::Initialize) and our pool has 96 channels.
+static void raise_3d_voices(void) {
+#if AUDIO_MIN_3D_VOICES
+  const char *path = g_ini_path ? g_ini_path : kIniPaths[0];
+  char *text = read_whole_ini(path);
+  if (!text) return;
+  char val[32];
+  if (ini_get(text, "Sound Options", "Number 3D Voices", val, sizeof(val)) &&
+      atoi(val) >= AUDIO_MIN_3D_VOICES) {
+    free(text);
+    return;
+  }
+  char want[8];
+  snprintf(want, sizeof want, "%d", AUDIO_MIN_3D_VOICES);
+  size_t need = ini_set(text, "Sound Options", "Number 3D Voices", want, NULL, 0);
+  char *out = malloc(need + 1);
+  if (out) ini_set(text, "Sound Options", "Number 3D Voices", want, out, need + 1);
+  free(text);
+  if (!out) return;
+  if (ini_replace_file(path, out, need))
+    log_printf("[snd] swkotor.ini: Number 3D Voices raised to %s -- 16 ran out in fights "
+               "and the game cut sounds short to make room", want);
+  free(out);
+#endif
 }
 
 // Save the picked language into swkotor.ini.
@@ -1910,6 +1973,7 @@ int main(int argc, char *argv[]) {
   // of them are black screen, so the trigger has to be latched across the whole
   // wait rather than sampled once at the end of it.
   langsel_watch_begin();
+  livearea_launch();
   sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
   sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_STOP);
   // Stopping the rear panel is not enough on its own: reVita turns rear
@@ -2010,6 +2074,7 @@ int main(int argc, char *argv[]) {
   }
   srv_overlap_install();   // after the ini (ServerOverlap) and every body hook
   repair_sound_bias();
+  raise_3d_voices();
   modset_scan();          // before the game opens anything on the card
 
   // Build the fake JNI tables (this build has no JNI_OnLoad).

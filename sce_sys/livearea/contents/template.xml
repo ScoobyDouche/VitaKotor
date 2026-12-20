@@ -1,11 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 
-<livearea style="a1" format-ver="01.00" content-rev="1">
+<!-- Style a1 keeps the Start gate centred and puts frame1 over Revan, frame2
+     over Bastila, frame3 under the gate (bg.png; Dec 19 2026 -- a5 moves the
+     gate onto Bastila and stacks its frames on the left). Tapping one launches the game with a parameter
+     that loader/main.c (livearea_launch) reads: mods opens the mod-set menu,
+     language opens the language picker. The frames hold an invisible image
+     (tap.png); "<- Mods" and "Language ->" beside the holocron in bg.png say
+     which is which (tools/livearea_labels.py). -->
+<livearea style="a1" format-ver="01.00" content-rev="9">
 	<livearea-background>
 		<image>bg.png</image>
 	</livearea-background>
-	
+
 	<gate>
 		<startup-image>startup.png</startup-image>
 	</gate>
+
+	<frame id="frame1">
+		<liveitem>
+			<image>tap.png</image>
+			<target>psla:mods</target>
+		</liveitem>
+	</frame>
+
+	<frame id="frame2">
+		<liveitem>
+			<image>tap.png</image>
+			<target>psla:language</target>
+		</liveitem>
+	</frame>
 </livearea>
