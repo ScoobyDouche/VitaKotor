@@ -19,6 +19,8 @@ with a from-scratch FMOD audio implementation over `sceAudiodec` and
 <p align="center">
   <img src="docs/screenshots/livearea-shortcuts.png" width="49%" alt="The VitaKotor LiveArea, with Revan and Bastila either side of the Start gate, a Sith holocron below it, and Mods and Language labels pointing at them">
   <img src="docs/screenshots/rancor.png" width="49%" alt="The rancor on Taris, running on a PlayStation Vita">
+  <img src="docs/screenshots/main-menu.png" width="49%" alt="The main menu, with the Google Play button turned into a Mods button">
+  <img src="docs/screenshots/loading-screen.png" width="49%" alt="The loading screen with its progress bar and a tip">
 </p>
 
 ---
@@ -199,15 +201,9 @@ asks you instead.
 
 **The first time you run it**, a short list comes up before the loading screen:
 
-```
-                       CHOOSE A LANGUAGE
-
-                         > ENGLISH
-                           FRANCAIS
-                           ITALIANO
-                           DEUTSCH
-                           ESPANOL
-```
+<p align="center">
+  <img src="docs/screenshots/language-picker.png" width="60%" alt="The language picker: English, Français, Italiano, Deutsch and Español">
+</p>
 
 Up and down to move. The bottom of the screen names the buttons — confirm is
 whichever button your console uses to confirm, and the other one leaves things
@@ -289,6 +285,11 @@ is remembered. A set
 only needs the files its mods change. Everything else comes from the OBB.
 A second list then asks for texture quality: 16-bit (faster) or 32-bit
 (sharper). That choice is saved too.
+
+<p align="center">
+  <img src="docs/screenshots/mod-set-picker.png" width="49%" alt="The mod set list: Vanilla first, then each folder in mods">
+  <img src="docs/screenshots/texture-quality.png" width="49%" alt="The texture quality list: 16-bit, faster, or 32-bit, sharper">
+</p>
 
 - The Android game is the **controller** version of KOTOR. It reads
   `tv_dialog.tlk`, not `dialog.tlk`, so rename a mod's `dialog.tlk`.
