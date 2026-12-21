@@ -1340,6 +1340,47 @@ static void tex_upload2d(GLenum tg, GLint l, GLint ifmt, GLsizei w, GLsizei h,
   glTexImage2D(tg, l, ifmt, w, h, b, f, ty, px);
 }
 
+/* Issue #11: metal that changes colour after a reload or a trip to another area.
+ *
+ * vitaGL counts the faces a cube texture has received and allocates its memory
+ * on the first one. Only glGenTextures resets that count, and the game never
+ * calls it for these: it picks the ids itself and uses them again once deleted.
+ * A second cube under the same id then starts at face 7, vitaGL takes its memory
+ * as already allocated, finds none, and drops all six faces without an error.
+ * The armour goes on sampling the address the old cube had.
+ * log-2026-12-21-cubeslot: 12 of 36 cube uploads were lost this way ("faces=7
+ * data=0"), and every one held once the count was cleared.
+ *
+ * So clear it when a cube upload finds no memory. The slot layout is that of the
+ * vitaGL commit SETUP.md pins; the data pointer is compared with vitaGL's own
+ * getter on the first good upload, and the fix turns itself off if they differ. */
+enum { VGL_SLOT_GXM = 12, VGL_SLOT_FACES = 7, VGL_SLOT_DATA = 28 };
+static int g_cube_slot_ok = 1;
+static uint8_t *cube_slot(void) {
+  uint8_t *g = (uint8_t *)vglGetGxmTexture(GL_TEXTURE_CUBE_MAP);
+  return g ? g - VGL_SLOT_GXM : NULL;
+}
+static void cube_upload_begin(GLuint id) {
+  static unsigned n;
+  uint8_t *t = g_cube_slot_ok ? cube_slot() : NULL;
+  if (!t || vglGetTexDataPointer(GL_TEXTURE_CUBE_MAP) || !t[VGL_SLOT_FACES]) return;
+  if (n++ < 40)
+    log_printf("[GL] cube tex=%u reuses an old id (face count %u, no memory): count cleared",
+               (unsigned)id, t[VGL_SLOT_FACES]);
+  t[VGL_SLOT_FACES] = 0;
+}
+static void cube_upload_end(void) {
+  static int checked;
+  void *d = vglGetTexDataPointer(GL_TEXTURE_CUBE_MAP);
+  uint8_t *t = cube_slot();
+  if (checked || !d || !t) return;
+  checked = 1;
+  g_cube_slot_ok = *(void **)(t + VGL_SLOT_DATA) == d;
+  if (!g_cube_slot_ok)
+    log_printf("[GL] cube slot layout is not the one expected -- another vitaGL build? "
+               "Reused cube ids will not be repaired");
+}
+
 static void glTexImage2D_body(GLenum tg, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void *px) {
   GLLOG("glTexImage2D(0x%x, l=%d, %dx%d, fmt=0x%x)", (unsigned)tg, l, (int)w, (int)h, (unsigned)f);
   g_texupload_frame++;
@@ -1414,7 +1455,9 @@ static void glTexImage2D_body(GLenum tg, GLint l, GLint ifmt, GLsizei w, GLsizei
     }
 #endif
     tex_charge(g_cur_cubetex, tg, l, w, h, fmt_bpp(f));   /* cubes bind their own id */
+    if (l == 0) cube_upload_begin(g_cur_cubetex);
     glTexImage2D(tg, l, ifmt, w, h, b, f, ty, px);
+    if (l == 0) cube_upload_end();
 #if GL_NORMCUBE_SUBSTITUTE
     /* The bind-time swap never fired on hardware (log 2026-10-25: 18 detections,
      * 0 swaps) -- the game binds the cube once, before its faces are in, and
