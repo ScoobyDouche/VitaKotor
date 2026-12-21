@@ -145,15 +145,11 @@ static int is_upper_or_digit(char ch) {
  * copies the parent's world position into it when it animates, while the body
  * reads its own position again when it is drawn. A move between the two drew
  * the head a step behind the body. They are queued instead (DEFER_POS/ROT).
- *   CExoResMan lookups walk the key tables, which only change at module load
- *     (no indirect calls); the script VM looks up its .ncs this way. */
+ *   CExoResMan::GetKeyEntry only walks the key tables, which change at module
+ *     load. Its callers take the resource lock (g_lock_syms): GetResObject also
+ *     bumps the resource's use count, which ReleaseResObject frees on. */
 static const char *const g_allow[] = {
-  "_ZN10CExoResMan12GetResObjectERK7CResReft",
   "_ZN10CExoResMan11GetKeyEntryERK7CResReftPP12CExoKeyTablePP14CKeyTableEntry",
-  "_ZN10CExoResMan6ExistsERK7CResReftm",
-  "_ZN10CExoResMan6ExistsERK7CResReftPm",
-  "_ZN10CExoResMan6ExistsERK7CResReftR10CExoString",
-  "_ZN10CExoResMan8GetResIDERK7CResReft",
   /* overlap2: CRes::CRes() parked 2017 ticks; both constructors only fill the
    * fresh object's own fields (0x4c8440, 0x4c8470). */
   "_ZN4CResC1Ev", "_ZN4CResC2Ev", "_ZN4CResC1Em", "_ZN4CResC2Em",
@@ -526,6 +522,14 @@ static const char *const g_lock_syms[] = {
   /* log-2026-10-31-lock: parked 230 times inside ServiceFromResFile (lock held) */
   "_ZN10CExoResMan9FreeChunkEv",
   "_ZN4CRes9GetResRefER7CResRefRt",
+  /* log-2026-12-21-headprobe: these ran unlocked, and the player's head texture
+   * (the first one loaded during an overlap) was missing after 3 of 4 area
+   * loads. GetResObject does a plain ++use_count on the shared CRes. */
+  "_ZN10CExoResMan12GetResObjectERK7CResReft",
+  "_ZN10CExoResMan6ExistsERK7CResReftm",
+  "_ZN10CExoResMan6ExistsERK7CResReftPm",
+  "_ZN10CExoResMan6ExistsERK7CResReftR10CExoString",
+  "_ZN10CExoResMan8GetResIDERK7CResReft",
 };
 #define NLOCK (sizeof g_lock_syms / sizeof *g_lock_syms)
 static fn4_t g_lock_orig[NLOCK];
@@ -545,11 +549,12 @@ static uint64_t lock_call(unsigned i, uint32_t a, uint32_t b, uint32_t c, uint32
   { return lock_call(i, a, b, c, d); }
 LW(0) LW(1) LW(2) LW(3) LW(4) LW(5) LW(6) LW(7) LW(8) LW(9) LW(10) LW(11) LW(12) LW(13)
 LW(14) LW(15) LW(16) LW(17) LW(18) LW(19) LW(20) LW(21)
+LW(22) LW(23) LW(24) LW(25) LW(26)
 #undef LW
 static fn4_t const g_lock_w[] = {
   lock_w0, lock_w1, lock_w2, lock_w3, lock_w4, lock_w5, lock_w6, lock_w7, lock_w8, lock_w9,
   lock_w10, lock_w11, lock_w12, lock_w13, lock_w14, lock_w15, lock_w16, lock_w17, lock_w18,
-  lock_w19, lock_w20, lock_w21,
+  lock_w19, lock_w20, lock_w21, lock_w22, lock_w23, lock_w24, lock_w25, lock_w26,
 };
 _Static_assert(sizeof g_lock_w / sizeof *g_lock_w == NLOCK, "one wrapper per locked symbol");
 
