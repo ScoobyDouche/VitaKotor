@@ -369,10 +369,11 @@ listed because you may hit them. Save regularly.
   so the new area's sounds and conversations can start before you see it. Once,
   after dying and reloading, a line from the fight that killed you played over
   the loading screen; that one is being traced.
-- **Some shiny armour may still look off** (issue #11). Reflective materials
-  could shine in neon colours or show another surface's reflection. v0.5.2
-  fixes the two causes found so far; if you still see it, please report where,
-  with `log.txt`.
+- **Shiny metal** (issue #11). The colour changes after a reload or a trip to
+  another area are fixed in v0.5.5. Sith troopers with gold and white glints on
+  dark armour are how the game's own reflection texture looks. If something
+  still shines in the wrong colour, please report where, with a screenshot and
+  `log.txt`.
 - **Busy areas run at around 20 fps.** The Lower City holds the 30 fps lock,
   while the Upper City and the Undercity sit near 20 with a crowd on screen. Most
   of that frame time is the game's own rendering code on one CPU core,
@@ -386,6 +387,15 @@ listed because you may hit them. Save regularly.
 
 ### Recently fixed
 
+- **Your character could lose their head** *(v0.5.5)* after an area loaded: the
+  body was drawn without it until the next area. The AI looks up game files
+  while the scene draws, and those lookups did not wait their turn, so a
+  texture loading at that moment could be dropped. The first one is the
+  player's head.
+- **Metal armour changed colour** *(v0.5.5)* after loading a save again or
+  coming back to an area (issue #11), to blue for example. The game loads new
+  reflections under the ids of deleted ones, and the graphics library dropped
+  those uploads, so the armour mirrored whatever was in that memory.
 - **Menu sounds could stop for the rest of the session** *(v0.5.4)* after
   navigating a menu quickly (issue #10). The game restarts a finished sound by
   pausing and resuming it, and expects to be told the sound is gone; the loader

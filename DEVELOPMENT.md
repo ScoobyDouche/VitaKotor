@@ -101,7 +101,8 @@ filesystem, and runs `SDL_main` on its own thread with vitaGL initialised there.
   `srv_overlap.c` runs the AI tick on a worker while the scene draws. The worker
   must not change anything the renderer reads: such calls either wait for the
   render to end or are queued until then. Moving a character mid-draw is what
-  made heads come off in v0.5.2.
+  made heads come off in v0.5.2. Resource manager calls take a lock instead
+  (`g_lock_syms`), lookups included: they raise use counts.
 - **Runtime prerequisites:** the four `.so` files from `apk/lib/armeabi-v7a/`
   and the OBBs (`main.obb`, `patch.obb`) in `ux0:data/kotor/`;
   `libshacccg.suprx` in `ur0:/data/`; `kubridge.skprx` installed. The GLSL
